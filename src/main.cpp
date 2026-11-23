@@ -7,7 +7,7 @@
 #include <math.h>
 
 // ===== CONFIGURATION =====
-const char* DEVICE_NAME = "Sump 2";  // Set to "Sump 1" for the first device, "Sump 2" for the second, etc.
+const char* DEVICE_NAME = "Sump 1";  // Set to "Sump 1" for the first device, "Sump 2" for the second, etc.
 const uint8_t ESPNOW_CHANNEL = 1;    // Receiver must use the same channel
 
 // ===== PIN DEFINITIONS =====
@@ -17,7 +17,7 @@ const int LED_PIN = GPIO_NUM_8;  // Status LED
 
 // ===== MEASUREMENT TIMING =====
 const unsigned long BROADCAST_INTERVAL_MS = 10000;
-const unsigned long ACTIVE_BROADCAST_INTERVAL_MS = 500; //broadcast at this rate when the pump turns on
+const unsigned long ACTIVE_BROADCAST_INTERVAL_MS = 500; // broadcast at this rate when the pump turns on
 constexpr float CURRENT_THRESHOLD = 0.2f;  // Above this number of Amps the pump is considered on
 const unsigned long MEASUREMENT_SAMPLE_RATE_MS = 100;  // Sample every 100ms for averaging
 const uint32_t CAPACITANCE_TIMEOUT_US = 50000;
@@ -92,8 +92,8 @@ static_assert(!nextHighCurrent(false, -1.0f) &&
 static_assert(broadcastDue(1, 0, true, true) &&
               !broadcastDue(499, 0, true, false) &&
               broadcastDue(500, 0, true, false) &&
-              !broadcastDue(999, 0, false, false) &&
-              broadcastDue(1000, 0, false, false) &&
+              !broadcastDue(9999, 0, false, false) &&
+              broadcastDue(10000, 0, false, false) &&
               broadcastDue(0x00000100U, 0xffffff00U, true, false),
               "Broadcast scheduling must respect intervals and timer rollover");
 
