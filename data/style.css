@@ -1,0 +1,118 @@
+html {
+  font-family: Arial, Helvetica, sans-serif;
+  display: block;
+  text-align: center;
+  background-color: #f4f7f6;
+  color: #333;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+}
+
+h1 {
+  font-size: 2rem;
+  color: white;
+  margin: 0;
+  padding: 15px 0;
+}
+
+.topnav {
+  overflow: hidden;
+  background-color: #2d42b8;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+
+.content {
+  padding: 20px;
+  max-width: 800px;
+  margin: 0 auto;
+}
+
+.card {
+  background-color: white;
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+  padding: 20px;
+  margin-top: 20px;
+  border-radius: 8px;
+  text-align: left;
+}
+
+.card-title {
+  font-size: 1.4rem;
+  font-weight: bold;
+  color: #034078;
+  margin-bottom: 15px;
+  border-bottom: 2px solid #f4f7f6;
+  padding-bottom: 10px;
+}
+
+label {
+  display: block;
+  font-size: 1rem;
+  color: #555;
+  margin-bottom: 5px;
+}
+
+input[type="checkbox"] {
+  margin-top: 10px;
+}
+
+input[type="range"] {
+  width: 100%;
+  margin-bottom: 10px;
+}
+input[type="text"] {
+  display: block;
+  width: 100%;
+  padding: 12px;
+  margin: 10px 0;
+  font-size: 1.1rem;
+  box-sizing: border-box;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+}
+
+.value {
+  font-weight: bold;
+  font-size: 1.1rem;
+  color: #034078;
+  margin-bottom: 10px;
+  display: inline-block;
+}
+
+/* Responsive Design */
+@media (max-width: 600px) {
+  h1 {
+    font-size: 1.8rem;
+  }
+
+  .content {
+    padding: 10px;
+  }
+
+  .card {
+    padding: 15px;
+    margin-top: 15px;
+  }
+
+  .card-title {
+    font-size: 1.4rem;
+  }
+
+  label,
+  .value {
+    font-size: 1.1rem;
+  }
+
+  input[type="text"],
+  input[type="submit"] {
+    padding: 12px;
+    font-size: 1.1rem;
+  }
+
+  input[type="checkbox"] {
+    margin-top: 15px;
+  }
+}

@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="icon.png" />
+    <link rel="stylesheet" type="text/css" href="style.css" />
+    <title>Hydrofoil Control</title>
+  </head>
+  <body>
+    <div class="topnav">
+      <h1>Hydrofoil Control</h1>
+    </div>
+    <div class="content">
+      <div class="card" id="selector-card">
+        <p class="card-title">Board Selector</p>
+        <select name="board-selector" id="board-selector">
+          <option value="master">Master</option>
+        </select>
+      </div>
+      <div class="card" id="inputs">
+        <p class="card-title">Inputs</p>
+
+        <label for="slider-p">P value</label>
+        <input
+          class="slider"
+          type="range"
+          id="slider-p"
+          name="slider-p"
+          min="0"
+          max="4"
+          value="0"
+          step="0.1"
+        />
+        <span id="slider-p-value" class="value">0</span><br />
+
+        <label for="slider-i">I value</label>
+        <input
+          type="range"
+          id="slider-i"
+          name="slider-i"
+          min="0"
+          max="2"
+          value="0"
+          step="0.01"
+        />
+        <span id="slider-i-value" class="value">0</span><br />
+
+        <label for="slider-d">D value</label>
+        <input
+          type="range"
+          id="slider-d"
+          name="slider-d"
+          min="0"
+          max="2"
+          value="0"
+          step="0.01"
+        />
+        <span id="slider-d-value" class="value">0</span><br />
+
+        <label for="slider-setpoint">Setpoint value (us)</label>
+        <input
+          type="range"
+          id="slider-setpoint"
+          name="slider-setpoint"
+          min="1000"
+          max="2000"
+          value="1500"
+        />
+        <span id="slider-setpoint-value" class="value">0</span><br />
+
+        <label for="slider-factor">PWM input effect (%)</label>
+        <input
+          type="range"
+          id="slider-factor"
+          name="slider-factor"
+          min="0"
+          max="100"
+          value="40"
+        />
+        <span id="slider-factor-value" class="value">0</span><br />
+
+        <label for="slider-enable">Enable PID control</label>
+        <input
+          type="range"
+          id="slider-enable"
+          name="slider-enable"
+          min="0"
+          max="1"
+          value="0"
+          style="width: 25px"
+        />
+        <span id="slider-enable-value" class="value">0</span><br />
+
+        <label for="slider-calibration">Enable Calibration</label>
+        <input
+          type="range"
+          id="slider-calibration"
+          name="slider-calibration"
+          min="0"
+          max="1"
+          value="0"
+          style="width: 25px"
+        />
+        <span id="slider-calibration-value" class="value">0</span><br />
+
+        <label for="slider-servo-min">Servo min position (us)</label>
+        <input
+          type="range"
+          id="slider-servo-min"
+          name="slider-servo-min"
+          min="1000"
+          max="2000"
+          value="0"
+        />
+        <span id="slider-servo-min-value" class="value">0</span><br />
+
+        <label for="slider-servo-max">Servo max position (us)</label>
+        <input
+          type="range"
+          id="slider-servo-max"
+          name="slider-servo-max"
+          min="1000"
+          max="2000"
+          value="2000"
+        />
+        <span id="slider-servo-max-value" class="value">0</span><br />
+      </div>
+
+      <div class="card">
+        <p class="card-title">Add New Connection</p>
+        <label for="mac-input">MAC address</label>
+        <input
+          type="text"
+          id="mac-input"
+          name="mac-input"
+          class=""
+          placeholder="FF:FF:FF:FF:FF:FF"
+        />
+        <br />
+        <input type="button" value="Submit" id="submit-button" />
+      </div>
+
+      <div class="card">
+        <p class="card-title">Slave Devices</p>
+        <label for="slave-device-list">Max 2 slaves</label>
+        <div id="slave-device-list" class="value"></div>
+      </div>
+
+      <div class="card" id="remove-slaves">
+        <p class="card-title">Remove All Slave Devices</p>
+        <input type="button" value="Remove" id="remove-slaves-button" />
+      </div>
+
+      <div class="card" id="wifi-off-card">
+        <p class="card-title">Turn Off WiFi On Master</p>
+        <input type="button" value="WiFi Off" id="wifi-off-button" />
+      </div>
+
+      <div class="card">
+        <p class="card-title">Reset Info</p>
+        <div>
+          <p>Re-enable WiFi: close the Reset jumper for 0.2s</p>
+          <p>Factory reset: close the Reset jumper for 5s</p>
+          <p>OTA Upload: close the Reset jumper for 10s</p>
+        </div>
+      </div>
+
+      <!-- <div class="card">
+        <p class="card-title">Master Device Process Values</p>
+        <div id="process-values"></div>
+      </div> -->
+    </div>
+    <script src="script.js"></script>
+  </body>
+</html>
