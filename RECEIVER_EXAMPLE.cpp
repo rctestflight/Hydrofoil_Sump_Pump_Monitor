@@ -3,8 +3,7 @@
 // ============================================================================
 //
 // This example shows how to receive broadcasts from the Sump Pump Monitor
-// on a different ESP32 device. The receiver will display water level and
-// current readings as they arrive.
+// on a different ESP32 device. The receiver displays the sensor readings.
 //
 // Upload this to any other ESP32 board to receive the broadcasts.
 // ============================================================================
@@ -13,15 +12,23 @@
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
+#include <ctype.h>
+#include <errno.h>
+#include <inttypes.h>
 #include <math.h>
+#include <stdlib.h>
 
 const uint8_t ESPNOW_CHANNEL = 1;  // Must match the sender
 
 // Parsed from the sender's comma-separated text.
 struct BroadcastMessage {
-  char deviceName[32];
-  int waterLevel;
+  char deviceMac[18];
+  uint32_t hopNumber;
+  uint32_t messageNumber;
+  int waterRaw;
   float current;
+  float temperatureF;
+  float humidity;
 };
 
 // Timing for display updates
@@ -33,7 +40,6 @@ BroadcastMessage latestMessage = {};
 bool dataReceived = false;
 portMUX_TYPE messageLock = portMUX_INITIALIZER_UNLOCKED;
 void displayData();
-void drawWaterBar(int level);
 
 // ===== RECEIVER CALLBACK =====
 void onRecv(const uint8_t *mac_addr, const uint8_t *data, int data_len) {
@@ -47,15 +53,46 @@ void onRecv(const uint8_t *mac_addr, const uint8_t *data, int data_len) {
   memcpy(text, data, data_len);
   text[data_len] = '\0';
   BroadcastMessage parsed = {};
+  char hopText[11] = {};
+  char numberText[11] = {};
   int consumed = 0;
-  if (sscanf(text, "%31[^,], %d, %f%n", parsed.deviceName,
-             &parsed.waterLevel, &parsed.current, &consumed) != 3 ||
+  if (sscanf(text, "%17[^,], %10[0-9], %10[0-9], %d, %f, %f, %f%n",
+             parsed.deviceMac, hopText, numberText, &parsed.waterRaw,
+             &parsed.current, &parsed.temperatureF, &parsed.humidity, &consumed) != 7 ||
       consumed != data_len || !isfinite(parsed.current) ||
-      parsed.waterLevel < -1 || parsed.waterLevel > 100 ||
-      (parsed.current < 0.0f && parsed.current != -1.0f)) {
+      !isfinite(parsed.temperatureF) || !isfinite(parsed.humidity) ||
+      parsed.waterRaw < -1 ||
+      (parsed.current < 0.0f && parsed.current != -1.0f) ||
+      (parsed.humidity != -1.0f &&
+       (parsed.humidity < 0.0f || parsed.humidity > 100.0f))) {
     Serial.println("ERROR: Invalid measurement text");
     return;
   }
+  if (strlen(parsed.deviceMac) != 17) {
+    Serial.println("ERROR: Invalid device MAC address");
+    return;
+  }
+  for (int i = 0; i < 17; ++i) {
+    if ((i % 3 == 2 && parsed.deviceMac[i] != ':') ||
+        (i % 3 != 2 && !isxdigit(static_cast<unsigned char>(parsed.deviceMac[i])))) {
+      Serial.println("ERROR: Invalid device MAC address");
+      return;
+    }
+  }
+  errno = 0;
+  unsigned long hop = strtoul(hopText, nullptr, 10);
+  if (errno == ERANGE || hop > UINT32_MAX) {
+    Serial.println("ERROR: Invalid hop number");
+    return;
+  }
+  parsed.hopNumber = static_cast<uint32_t>(hop);
+  errno = 0;
+  unsigned long number = strtoul(numberText, nullptr, 10);
+  if (errno == ERANGE || number == 0 || number > UINT32_MAX) {
+    Serial.println("ERROR: Invalid message number");
+    return;
+  }
+  parsed.messageNumber = static_cast<uint32_t>(number);
 
   portENTER_CRITICAL(&messageLock);
   latestMessage = parsed;
@@ -111,7 +148,7 @@ void setup() {
   }
   
   Serial.println("\n✓ ESP-NOW initialized and listening for broadcasts...\n");
-  Serial.println("Waiting for broadcasts from \"Sump 1\" device...\n");
+  Serial.println("Waiting for sump monitor broadcasts...\n");
 }
 
 // ===== MAIN LOOP =====
@@ -141,29 +178,31 @@ void displayData() {
   BroadcastMessage message = latestMessage;
   portEXIT_CRITICAL(&messageLock);
   Serial.println("\n┌─────────────────────────────────┐");
-  Serial.printf("│ Device: %-23s│\n", message.deviceName);
+  Serial.printf("│ MAC: %-26s│\n", message.deviceMac);
+  Serial.printf("│ Hops: %-25" PRIu32 "│\n", message.hopNumber);
+  Serial.printf("│ Message: %-22" PRIu32 "│\n", message.messageNumber);
   Serial.println("├─────────────────────────────────┤");
-  if (message.waterLevel < 0) {
-    Serial.println("│ Water Level: unavailable        │");
+  if (message.waterRaw < 0) {
+    Serial.println("│ Water raw: unavailable          │");
   } else {
-    Serial.printf("│ Water Level: %3d%% ", message.waterLevel);
-    drawWaterBar(message.waterLevel);
-    Serial.println("│");
+    Serial.printf("│ Water raw: %d timer ticks\n", message.waterRaw);
   }
   if (message.current < 0.0f) {
     Serial.println("│ Current: unavailable            │");
   } else {
     Serial.printf("│ Current Draw: %.2f A            │\n", message.current);
   }
+  if (message.temperatureF == -999.0f) {
+    Serial.println("│ Temperature: unavailable        │");
+  } else {
+    Serial.printf("│ Temperature: %.1f F             │\n", message.temperatureF);
+  }
+  if (message.humidity == -1.0f) {
+    Serial.println("│ Humidity: unavailable           │");
+  } else {
+    Serial.printf("│ Humidity: %.1f %%               │\n", message.humidity);
+  }
   Serial.println("└─────────────────────────────────┘");
-}
-
-void drawWaterBar(int level) {
-  int filled = (level + 5) / 10;  // 0-10 chars
-  Serial.print("[");
-  for (int i = 0; i < filled; i++) Serial.print("█");
-  for (int i = filled; i < 10; i++) Serial.print("░");
-  Serial.print("]");
 }
 
 // ===== OPTIONAL: ADVANCED DISPLAY WITH STATUS =====
@@ -180,28 +219,16 @@ void displayDataAdvanced() {
   Serial.println("║      Sump Pump Monitor Status         ║");
   Serial.println("╚═══════════════════════════════════════╝");
   
-  Serial.printf("\nDevice: %s\n", latestMessage.deviceName);
-  Serial.printf("MAC: %02X:%02X:%02X:%02X:%02X:%02X\n", 
-    latestMessage.deviceName[0], latestMessage.deviceName[1],
-    latestMessage.deviceName[2], latestMessage.deviceName[3],
-    latestMessage.deviceName[4], latestMessage.deviceName[5]);
+  Serial.printf("\nMAC: %s\n", latestMessage.deviceMac);
+  Serial.printf("Hops: %" PRIu32 "\n", latestMessage.hopNumber);
+  Serial.printf("Message: %" PRIu32 "\n", latestMessage.messageNumber);
   
   Serial.println("\n━━━ MEASUREMENTS ━━━");
   
-  Serial.print("\nWater Level: ");
-  Serial.printf("%3d%%  ", latestMessage.waterLevel);
-  drawWaterBar(latestMessage.waterLevel);
-  
-  // Status indicators
-  Serial.print("\n  Status: ");
-  if (latestMessage.waterLevel > 90) {
-    Serial.println("⚠️  TANK NEARLY FULL");
-  } else if (latestMessage.waterLevel > 70) {
-    Serial.println("✓ High");
-  } else if (latestMessage.waterLevel > 30) {
-    Serial.println("✓ Normal");
+  if (latestMessage.waterRaw < 0) {
+    Serial.println("\nWater raw: unavailable");
   } else {
-    Serial.println("⚠️  Low");
+    Serial.printf("\nWater raw: %d timer ticks\n", latestMessage.waterRaw);
   }
   
   Serial.printf("\nCurrent Draw: %.2f A\n", latestMessage.current);
@@ -235,8 +262,8 @@ void logDataToFile(const BroadcastMessage &msg) {
   
   char logEntry[128];
   snprintf(logEntry, sizeof(logEntry), 
-    "%lu, %s, %d%%, %.2f A\n",
-    timestamp, msg.deviceName, msg.waterLevel, msg.current);
+    "%lu, %s, %d, %.2f A\n",
+    timestamp, msg.deviceMac, msg.waterRaw, msg.current);
   
   // Write to file or SD card here
   // File file = SPIFFS.open("/sump_log.csv", "a");
@@ -248,16 +275,6 @@ void logDataToFile(const BroadcastMessage &msg) {
 // ===== OPTIONAL: ALERT SYSTEM =====
 /*
 void checkAlerts(const BroadcastMessage &msg) {
-  // Tank too full (might overflow)
-  if (msg.waterLevel >= 95) {
-    Serial.println("🚨 ALERT: Tank at critical level!");
-  }
-  
-  // Tank too low (pump dry-running risk)
-  if (msg.waterLevel <= 5 && msg.waterLevel > 0) {
-    Serial.println("🚨 ALERT: Tank critically low!");
-  }
-  
   // High current draw (possible failure)
   if (msg.current > 8.0) {
     Serial.println("🚨 ALERT: High current draw detected!");
@@ -280,8 +297,8 @@ void sendToCloud(const BroadcastMessage &msg) {
   // Example using HTTP POST
   // HTTPClient http;
   // String url = "http://your-server.com/api/sump";
-  // String payload = "{\"device\":\"" + String(msg.deviceName) + 
-  //                  "\",\"level\":" + msg.waterLevel + 
+  // String payload = "{\"device\":\"" + String(msg.deviceMac) +
+  //                  "\",\"level\":" + msg.waterRaw +
   //                  ",\"current\":" + msg.current + "}";
   // http.POST(url, payload);
 }
@@ -289,7 +306,7 @@ void sendToCloud(const BroadcastMessage &msg) {
 // MQTT integration
 void publishToMQTT(const BroadcastMessage &msg) {
   // Example using PubSubClient
-  // client.publish("home/sump/water_level", String(msg.waterLevel).c_str());
+  // client.publish("home/sump/water_level", String(msg.waterRaw).c_str());
   // client.publish("home/sump/current", String(msg.current).c_str());
 }
 

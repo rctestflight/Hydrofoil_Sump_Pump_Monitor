@@ -31,36 +31,24 @@ platformio device monitor --baud 115200
 
 **Look for:**
 ```
-=== Sump Pump Monitor Starting ===
-Device Name: Sump 1
-Setup complete!
-Broadcast sent: Sump 1, 45, 0.3
-Delivery succeeded
+Next broadcast preview: AA:BB:CC:DD:EE:FF, 0, 1, 15460, 0.3, 71.6, 55.0
 ```
 
-**LED behavior:** Blinks once every 10 seconds (broadcast event)
+**LED behavior:** Blinks rapidly while the OTA access point is active, then
+blinks on each broadcast.
 
 ## ⚙️ Configuration Adjustments
 
-### Change Device Name
-Edit [src/main.cpp:10](C:\Users\dirtj\OneDrive\Documents\GitHub\Hydrofoil_Sump_Pump_Monitor\src\main.cpp:10):
-```cpp
-const char* DEVICE_NAME = "Sump 1";  // Change to your name
-```
+### Device Identity
+Each device identifies itself using its Wi-Fi station MAC address.
 
 ### Calibrate Water Level
 1. Empty your tank completely
-2. Note the value shown for "Broadcast sent" (the middle number)
+2. Note the `Water raw (median)` value in the serial output
 3. Fill tank completely
 4. Note the new value
-5. Update [src/main.cpp](C:\Users\dirtj\OneDrive\Documents\GitHub\Hydrofoil_Sump_Pump_Monitor\src\main.cpp):
-
-```cpp
-int minMeasured = YOUR_EMPTY_VALUE;    // e.g., 2500
-int maxMeasured = YOUR_FULL_VALUE;     // e.g., 18000
-```
-
-6. Recompile and upload
+5. Use the empty and full values in your receiver if it needs a percentage.
+   The sender always broadcasts the raw median.
 
 ### Calibrate Current Sensor
 1. Turn off pump and verify no current flows
@@ -77,7 +65,7 @@ const float CURRENT_SENSOR_ZERO_OFFSET_MV = 2500.0f; // Your measured value
 ## 📡 Receiving Data
 
 ### Option 1: Simple Serial Monitor
-Just watch the sender's serial output - broadcasts appear every 10 seconds.
+Watch the sender's serial output for the next broadcast preview.
 
 ### Option 2: Another ESP32 Receiver
 Use `RECEIVER_EXAMPLE.cpp` on a second ESP32:
@@ -88,9 +76,11 @@ Use `RECEIVER_EXAMPLE.cpp` on a second ESP32:
 4. Displays received data like:
 ```
 ┌─────────────────────────────┐
-│ Device: Sump 1              │
+│ MAC: AA:BB:CC:DD:EE:FF      │
+│ Hops: 0                     │
+│ Message: 1                  │
 ├─────────────────────────────┤
-│ Water Level: 45% [████░░░░] │
+│ Water raw: 15460 timer ticks
 │ Current Draw: 0.30 A        │
 └─────────────────────────────┘
 ```
@@ -108,18 +98,16 @@ Use `RECEIVER_EXAMPLE.cpp` on a second ESP32:
 
 ## 📋 Message Format
 
-Each broadcast (every 10 seconds):
+Each broadcast:
 ```
-Device Name: "Sump 1"
-Water Level: 0-100 (percent)
-Current: -50 to +50 (amps, negative = reverse current)
+MAC address, hop number, message number, raw water timer ticks, current, temperature, humidity
 ```
 
 Serial output example:
 ```
-Broadcast sent: Sump 1, 89, 1.4
+Next broadcast preview: AA:BB:CC:DD:EE:FF, 0, 1, 15460, 0.7, 71.6, 55.0
 ```
-Means: Sump 1 device, 89% water, 1.4 amps current
+See `README.md` for message numbering, units, and unavailable values.
 
 ## 🔧 Common Customizations
 
@@ -144,7 +132,7 @@ const int CURRENT_MEASUREMENT_SAMPLES = 50;  // Line 32 (default 20)
 |--------|-------|
 | Measurement frequency | Every 100ms |
 | Broadcast frequency | Every 10 seconds |
-| Water level accuracy | ±5% (after calibration) |
+| Water level | Raw median timer ticks |
 | Current accuracy | ±0.2A (depends on TA12) |
 | Power usage | ~60mA continuous |
 | Range (line-of-sight) | ~100-250m |
@@ -160,23 +148,8 @@ const int CURRENT_MEASUREMENT_SAMPLES = 50;  // Line 32 (default 20)
 
 ## 🛠️ Advanced: Set Up Multiple Devices
 
-Want multiple sensors? Create copies for different pumps:
-
-**Sender 1:**
-```cpp
-const char* DEVICE_NAME = "Sump 1 - Main";
-```
-
-**Sender 2:**
-```cpp
-const char* DEVICE_NAME = "Sump 2 - Backup";
-```
-
-**Receiver:** Will show both!
-```
-Broadcast sent: Sump 1 - Main, 75, 2.1
-Broadcast sent: Sump 2 - Backup, 45, 0.0
-```
+Multiple sensors identify themselves by their distinct station MAC addresses.
+The example receiver displays the most recently received message.
 
 ## 📞 Support
 

@@ -1,34 +1,36 @@
 #include <Arduino.h>
+#include <ArduinoOTA.h>
 #include <WiFi.h>
+#include <DHT.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <vector>
 #include <algorithm>
+#include <inttypes.h>
 #include <math.h>
 
 // ===== CONFIGURATION =====
-const char* DEVICE_NAME = "Sump 1";  // Set to "Sump 1" for the first device, "Sump 2" for the second, etc.
 const uint8_t ESPNOW_CHANNEL = 1;    // Receiver must use the same channel
+const uint32_t OTA_WINDOW_MS = 300000; // access point is up for 5 minutes after boot
+// Run this in the terminal to upload: pio run -e esp32-c3-devkitm-1-ota -t upload
 
 // ===== PIN DEFINITIONS =====
 const int CAPACITANCE_PIN = GPIO_NUM_6;  // Water level measurement
 const int CURRENT_SENSOR_PIN = GPIO_NUM_3;  // TA12 current sensor (ADC pin)
+const int DHT_PIN = GPIO_NUM_1;
 const int LED_PIN = GPIO_NUM_8;  // Status LED
 
 // ===== MEASUREMENT TIMING =====
 const unsigned long BROADCAST_INTERVAL_MS = 10000;
-const unsigned long ACTIVE_BROADCAST_INTERVAL_MS = 500; // broadcast at this rate when the pump turns on
+const unsigned long ACTIVE_BROADCAST_INTERVAL_MS = 200; // broadcast at this rate when the pump turns on
+const unsigned long SERIAL_INTERVAL_MS = 1000;
 constexpr float CURRENT_THRESHOLD = 0.2f;  // Above this number of Amps the pump is considered on
 const unsigned long MEASUREMENT_SAMPLE_RATE_MS = 100;  // Sample every 100ms for averaging
 const uint32_t CAPACITANCE_TIMEOUT_US = 50000;
 const uint32_t CURRENT_WINDOW_US = 100000;  // Six 60 Hz cycles
 const uint32_t CURRENT_SAMPLE_INTERVAL_US = 500;
 const unsigned int CURRENT_MIN_SAMPLES = 150;
-
-// ===== WATER LEVEL CALIBRATION CONSTANTS =====
-// Water level measurement calibration
-int minMeasured = 750;
-int maxMeasured = 22550;
+const unsigned long DHT_INTERVAL_MS = 2000;
 
 // Two-point calibration: RMS ADC counts and corresponding reference amps.
 constexpr float CURRENT_CAL_LOW_COUNTS = 17.8f;
@@ -43,8 +45,7 @@ static_assert(CURRENT_CAL_HIGH_COUNTS > CURRENT_CAL_LOW_COUNTS &&
 // ===== GLOBAL VARIABLES =====
 // Water level measurement
 std::vector<int> rawValues;
-int median = 0;
-float waterLevel = -1;
+int median = -1;
 bool waterSensorTimedOut = false;
 
 float currentRmsCounts = -1.0f;
@@ -60,14 +61,27 @@ struct CurrentWindow {
   double sumSquares = 0.0;
 };
 CurrentWindow currentWindow;
+DHT dht(DHT_PIN, DHT11);
+float temperatureF = NAN;
+float humidity = NAN;
+bool dhtFailureReported = false;
 
 // Timing
 unsigned long lastBroadcastTime = 0;
+unsigned long lastSerialTime = 0;
 unsigned long lastMeasurementTime = 0;
+unsigned long lastDhtReadTime = 0;
 bool espNowReady = false;
 bool setupReady = false;
+const uint32_t OTA_LED_INTERVAL_MS = 100;
 bool broadcastLedOn = false;
 unsigned long broadcastLedStarted = 0;
+bool otaAccessPointActive = false;
+TaskHandle_t otaLedTaskHandle = nullptr;
+uint32_t lastOtaStopAttempt = 0;
+uint8_t deviceMac[6];
+char deviceMacText[18];
+uint32_t nextMessageNumber = 1;
 
 constexpr bool nextHighCurrent(bool previous, float amps) {
   return amps < 0.0f ? previous
@@ -89,12 +103,16 @@ static_assert(!nextHighCurrent(false, -1.0f) &&
               nextHighCurrent(true, CURRENT_THRESHOLD) &&
               !nextHighCurrent(false, CURRENT_THRESHOLD),
               "Current threshold state must preserve unavailable and equal readings");
-static_assert(broadcastDue(1, 0, true, true) &&
-              !broadcastDue(499, 0, true, false) &&
-              broadcastDue(500, 0, true, false) &&
-              !broadcastDue(9999, 0, false, false) &&
-              broadcastDue(10000, 0, false, false) &&
-              broadcastDue(0x00000100U, 0xffffff00U, true, false),
+static_assert(broadcastDue(0, 0, true, true) &&
+              (ACTIVE_BROADCAST_INTERVAL_MS == 0 ||
+               !broadcastDue(ACTIVE_BROADCAST_INTERVAL_MS - 1, 0, true, false)) &&
+              broadcastDue(ACTIVE_BROADCAST_INTERVAL_MS, 0, true, false) &&
+              (BROADCAST_INTERVAL_MS == 0 ||
+               !broadcastDue(BROADCAST_INTERVAL_MS - 1, 0, false, false)) &&
+              broadcastDue(BROADCAST_INTERVAL_MS, 0, false, false) &&
+              (ACTIVE_BROADCAST_INTERVAL_MS == 0 ||
+               !broadcastDue(ACTIVE_BROADCAST_INTERVAL_MS - 2, UINT32_MAX, true, false)) &&
+              broadcastDue(ACTIVE_BROADCAST_INTERVAL_MS - 1, UINT32_MAX, true, false),
               "Broadcast scheduling must respect intervals and timer rollover");
 
 // Hardware timer for capacitance measurement
@@ -104,9 +122,15 @@ hw_timer_t *timer = NULL;
 void setupCapacitanceMeasurement();
 void setupCurrentMeasurement();
 bool setupEspNow();
+void setupOtaAccessPoint();
+void updateOtaAccessPoint();
+void otaLedTask(void *parameter);
 void startMeasurement();
-void calculateWaterLevel();
-void updateCurrentMeasurement();
+void updateWaterMedian();
+bool updateCurrentMeasurement();
+void updateDhtMeasurement();
+bool formatMessage(char *message, size_t size);
+void printMeasurements();
 void broadcastData();
 void blinkLed(int times);
 void onDataSent(const uint8_t *mac_addr, esp_now_send_status_t status);
@@ -117,12 +141,6 @@ void setup() {
   Serial.begin(115200);
   delay(1000);
   
-  if (strlen(DEVICE_NAME) == 0 || strlen(DEVICE_NAME) > 31 ||
-      strpbrk(DEVICE_NAME, ",\r\n") != NULL) {
-    Serial.println("Invalid device name: use 1-31 bytes without commas or line breaks");
-    return;
-  }
-  
   // Set up LED
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, HIGH);
@@ -131,6 +149,7 @@ void setup() {
   pinMode(CURRENT_SENSOR_PIN, INPUT);
   analogReadResolution(12);  // 12-bit ADC
   analogSetPinAttenuation(CURRENT_SENSOR_PIN, ADC_11db);
+  dht.begin();
   
   // Initialize WiFi in station mode (required for ESP-NOW)
   if (!WiFi.mode(WIFI_STA)) {
@@ -138,6 +157,18 @@ void setup() {
     return;
   }
   WiFi.disconnect();
+
+  esp_err_t macResult = esp_wifi_get_mac(WIFI_IF_STA, deviceMac);
+  if (macResult != ESP_OK) {
+    Serial.printf("Failed to read station MAC address: %s\n", esp_err_to_name(macResult));
+    return;
+  }
+  snprintf(deviceMacText, sizeof(deviceMacText), "%02X:%02X:%02X:%02X:%02X:%02X",
+           static_cast<unsigned int>(deviceMac[0]), static_cast<unsigned int>(deviceMac[1]),
+           static_cast<unsigned int>(deviceMac[2]), static_cast<unsigned int>(deviceMac[3]),
+           static_cast<unsigned int>(deviceMac[4]), static_cast<unsigned int>(deviceMac[5]));
+
+  setupOtaAccessPoint();
   
   // Set up hardware timer for capacitance measurement
   timer = timerBegin(0, 2, true);  // Match the original calibration's timer scale
@@ -155,22 +186,27 @@ void setup() {
     return;
   }
 
-  blinkLed(2);
+  if (!otaAccessPointActive) {
+    blinkLed(2);
+  }
+  lastDhtReadTime = millis();
   currentWindow.startUs = micros();
 }
 
 // ===== MAIN LOOP =====
 void loop() {
+  updateOtaAccessPoint();
   if (!setupReady) {
-    delay(1000);
+    delay(otaAccessPointActive ? 10 : 1000);
     return;
   }
   unsigned long currentTime = millis();
   
-  updateCurrentMeasurement();
+  bool currentWindowCompleted = updateCurrentMeasurement();
   currentTime = millis();
 
-  if (broadcastLedOn && currentTime - broadcastLedStarted >= 100) {
+  if (!otaAccessPointActive && broadcastLedOn &&
+      currentTime - broadcastLedStarted >= 100) {
     digitalWrite(LED_PIN, HIGH);
     broadcastLedOn = false;
   }
@@ -178,13 +214,27 @@ void loop() {
   if (espNowReady &&
       broadcastDue(currentTime, lastBroadcastTime, highCurrent,
                    broadcastOnThresholdCrossing)) {
-    calculateWaterLevel();
+    updateWaterMedian();
     broadcastData();
     lastBroadcastTime = millis();
     broadcastOnThresholdCrossing = false;
-    digitalWrite(LED_PIN, LOW);
-    broadcastLedStarted = lastBroadcastTime;
-    broadcastLedOn = true;
+    if (!otaAccessPointActive) {
+      digitalWrite(LED_PIN, LOW);
+      broadcastLedStarted = lastBroadcastTime;
+      broadcastLedOn = true;
+    }
+  }
+
+  if (currentWindowCompleted && millis() - lastDhtReadTime >= DHT_INTERVAL_MS) {
+    updateDhtMeasurement();
+    currentWindow.startUs = micros();
+  }
+
+  currentTime = millis();
+  if (currentTime - lastSerialTime >= SERIAL_INTERVAL_MS) {
+    updateWaterMedian();
+    printMeasurements();
+    lastSerialTime = millis();
   }
 
   currentTime = millis();
@@ -194,6 +244,80 @@ void loop() {
   }
 
   delayMicroseconds(100);
+}
+
+// ===== TEMPORARY OTA ACCESS POINT =====
+void otaLedTask(void *parameter) {
+  (void)parameter;
+  for (;;) {
+    digitalWrite(LED_PIN, LOW);
+    vTaskDelay(pdMS_TO_TICKS(OTA_LED_INTERVAL_MS));
+    digitalWrite(LED_PIN, HIGH);
+    vTaskDelay(pdMS_TO_TICKS(OTA_LED_INTERVAL_MS));
+  }
+}
+
+void setupOtaAccessPoint() {
+  char ssid[32];
+  snprintf(ssid, sizeof(ssid), "Sump_OTA_Update(%02X%02X%02X%02X%02X%02X)",
+           static_cast<unsigned int>(deviceMac[0]), static_cast<unsigned int>(deviceMac[1]),
+           static_cast<unsigned int>(deviceMac[2]), static_cast<unsigned int>(deviceMac[3]),
+           static_cast<unsigned int>(deviceMac[4]), static_cast<unsigned int>(deviceMac[5]));
+
+  if (!WiFi.softAP(ssid, nullptr, ESPNOW_CHANNEL)) {
+    Serial.println("Failed to start OTA access point");
+    if (!WiFi.enableAP(false)) {
+      Serial.println("Failed to disable OTA access point");
+    }
+    return;
+  }
+  if (xTaskCreate(otaLedTask, "ota-led", 2048, nullptr, 1,
+                  &otaLedTaskHandle) != pdPASS) {
+    Serial.println("Failed to start OTA LED task");
+    if (!WiFi.enableAP(false)) {
+      Serial.println("Failed to disable OTA access point");
+    }
+    return;
+  }
+
+  ArduinoOTA.setMdnsEnabled(false);
+  ArduinoOTA.onStart([]() { Serial.println("OTA update started"); });
+  ArduinoOTA.onEnd([]() { Serial.println("OTA update complete; restarting"); });
+  ArduinoOTA.onError([](ota_error_t error) {
+    Serial.printf("OTA update failed: %u\n", static_cast<unsigned int>(error));
+  });
+  ArduinoOTA.begin();
+  otaAccessPointActive = true;
+  Serial.printf("Open OTA access point: %s\n", ssid);
+  Serial.print("OTA IP address: ");
+  Serial.println(WiFi.softAPIP());
+  Serial.println("WARNING: OTA access and updates are unauthenticated");
+}
+
+void updateOtaAccessPoint() {
+  if (!otaAccessPointActive) {
+    return;
+  }
+  if (millis() < OTA_WINDOW_MS) {
+    ArduinoOTA.handle();
+    // ArduinoOTA accepts a request on one call and starts the transfer on the next.
+    ArduinoOTA.handle();
+    return;
+  }
+  if (lastOtaStopAttempt != 0 && millis() - lastOtaStopAttempt < 1000) {
+    return;
+  }
+  lastOtaStopAttempt = millis();
+  if (!WiFi.enableAP(false)) {
+    Serial.println("Failed to stop OTA access point; retrying");
+    return;
+  }
+  ArduinoOTA.end();
+  otaAccessPointActive = false;
+  vTaskDelete(otaLedTaskHandle);
+  otaLedTaskHandle = nullptr;
+  digitalWrite(LED_PIN, HIGH);
+  Serial.println("OTA access point stopped");
 }
 
 // ===== WATER LEVEL MEASUREMENT =====
@@ -222,7 +346,7 @@ void startMeasurement() {
     }
     waterSensorTimedOut = true;
     rawValues.clear();
-    waterLevel = -1;
+    median = -1;
     return;
   }
 
@@ -236,23 +360,12 @@ void startMeasurement() {
   }
 }
 
-void calculateWaterLevel() {
+void updateWaterMedian() {
   if (rawValues.size() == 0) {
     return;
   }
   
-  // Get median of measurements
   median = getMedian(rawValues);
-  
-  // Convert raw capacitance to water level (0-100%)
-  float progress = static_cast<float>(median - minMeasured) /
-                   (maxMeasured - minMeasured);
-  
-  // Clamp between 0 and 100
-  progress = constrain(progress, 0.0f, 1.0f);
-  
-  // Scale to 0-100 for display
-  waterLevel = progress * 100.0f;
 }
 
 int getMedian(const std::vector<int> &values) {
@@ -262,12 +375,12 @@ int getMedian(const std::vector<int> &values) {
 }
 
 // ===== CURRENT MEASUREMENT =====
-void updateCurrentMeasurement() {
+bool updateCurrentMeasurement() {
   const uint32_t now = micros();
   const uint32_t elapsed = now - currentWindow.startUs;
   if (elapsed < CURRENT_WINDOW_US) {
     if (elapsed < currentWindow.nextSampleUs) {
-      return;
+      return false;
     }
     const int sample = analogRead(CURRENT_SENSOR_PIN);
     currentWindow.sum += sample;
@@ -277,7 +390,7 @@ void updateCurrentMeasurement() {
     if (currentWindow.nextSampleUs <= elapsed) {
       currentWindow.nextSampleUs = elapsed + CURRENT_SAMPLE_INTERVAL_US;
     }
-    return;
+    return false;
   }
 
   if (currentWindow.sampleCount < CURRENT_MIN_SAMPLES) {
@@ -309,6 +422,27 @@ void updateCurrentMeasurement() {
   }
   currentWindow = CurrentWindow{};
   currentWindow.startUs = micros();
+  return true;
+}
+
+void updateDhtMeasurement() {
+  const float measuredHumidity = dht.readHumidity();
+  const float measuredTemperature = dht.readTemperature(true);
+  lastDhtReadTime = millis();
+
+  if (isnan(measuredHumidity) || isnan(measuredTemperature)) {
+    temperatureF = NAN;
+    humidity = NAN;
+    if (!dhtFailureReported) {
+      Serial.println("DHT11 read failed; temperature and humidity unavailable");
+      dhtFailureReported = true;
+    }
+    return;
+  }
+
+  temperatureF = measuredTemperature;
+  humidity = measuredHumidity;
+  dhtFailureReported = false;
 }
 
 // ===== ESP-NOW COMMUNICATION =====
@@ -345,7 +479,21 @@ bool setupEspNow() {
   return true;
 }
 
-void broadcastData() {
+bool formatMessage(char *message, size_t size) {
+  int length = snprintf(message, size, "%s, 0, %" PRIu32 ", %d, %.1f, %.1f, %.1f",
+                        deviceMacText, nextMessageNumber, median,
+                        static_cast<double>(currentMeasured),
+                        static_cast<double>(isnan(temperatureF) ? -999.0f : temperatureF),
+                        static_cast<double>(isnan(humidity) ? -1.0f : humidity));
+  if (length <= 0 || static_cast<size_t>(length) >= size ||
+      length > ESP_NOW_MAX_DATA_LEN) {
+    Serial.println("Cannot format message: invalid or too long");
+    return false;
+  }
+  return true;
+}
+
+void printMeasurements() {
   if (rawValues.empty()) {
     Serial.println("Water raw: unavailable");
   } else {
@@ -356,12 +504,22 @@ void broadcastData() {
   } else {
     Serial.println("Current raw RMS: unavailable");
   }
+  if (isnan(temperatureF) || isnan(humidity)) {
+    Serial.println("Temperature and humidity: unavailable");
+  } else {
+    Serial.printf("Temperature: %.1f F, Humidity: %.1f %%\n",
+                  temperatureF, humidity);
+  }
   char message[ESP_NOW_MAX_DATA_LEN + 1];
-  int length = snprintf(message, sizeof(message), "%s, %d, %.1f",
-                        DEVICE_NAME, static_cast<int>(waterLevel),
-                        static_cast<double>(currentMeasured));
-  if (length <= 0 || length > ESP_NOW_MAX_DATA_LEN) {
-    Serial.println("Cannot broadcast: formatted message is invalid or too long");
+  if (formatMessage(message, sizeof(message))) {
+    Serial.print("Next broadcast preview: ");
+    Serial.println(message);
+  }
+}
+
+void broadcastData() {
+  char message[ESP_NOW_MAX_DATA_LEN + 1];
+  if (!formatMessage(message, sizeof(message))) {
     return;
   }
   
@@ -369,13 +527,13 @@ void broadcastData() {
   uint8_t broadcastAddr[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
   
   esp_err_t result = esp_now_send(
-      broadcastAddr, reinterpret_cast<const uint8_t *>(message), length);
+      broadcastAddr, reinterpret_cast<const uint8_t *>(message), strlen(message));
   
-  if (result == ESP_OK) {
-    Serial.println(message);
-  } else {
+  if (result != ESP_OK) {
     Serial.print("Send failed with error code: ");
     Serial.println(esp_err_to_name(result));
+  } else {
+    nextMessageNumber = nextMessageNumber == UINT32_MAX ? 1 : nextMessageNumber + 1;
   }
 }
 
